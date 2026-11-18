@@ -22,6 +22,11 @@
 /CMakeUserPresets.json
 /.workbuddy/
 
+# CodeBuddy / AI assistant files.
+/CODEBUDDY.md
+/AGENTS.md
+/.codebuddy/
+
 # File types.
 *.user
 *.suo
