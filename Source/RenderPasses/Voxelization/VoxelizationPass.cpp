@@ -128,7 +128,8 @@ void VoxelizationPass::renderUI(Gui::Widgets& widget)
         widget.var("LOD Level", (int&)mValidationLOD, 0, lodMax);
 
         int maxCoord = (1 << mValidationLOD) - 1;
-        if (maxCoord < 0) maxCoord = 0;
+        if (maxCoord < 0)
+            maxCoord = 0;
         widget.var("CellInt X", (int&)mValidationCellInt.x, 0, maxCoord);
         widget.var("CellInt Y", (int&)mValidationCellInt.y, 0, maxCoord);
         widget.var("CellInt Z", (int&)mValidationCellInt.z, 0, maxCoord);
@@ -245,8 +246,7 @@ void VoxelizationPass::runHierarchicalClip(RenderContext* pRenderContext)
     // Hierarchical clip
     Tools::Profiler::BeginSample("Hierarchical Clip");
     polygonGenerator.reset();
-    polygonGenerator.clipHierarchicalAll(header, meshList, pPos, pNormal, pUV, pTri, maxDepth,
-                                         mUseMultiThread ? 0 : 1);
+    polygonGenerator.clipHierarchicalAll(header, meshList, pPos, pNormal, pUV, pTri, maxDepth, mUseMultiThread ? 0 : 1);
     Tools::Profiler::EndSample("Hierarchical Clip");
 
     cpuPositions->unmap();
@@ -269,22 +269,25 @@ void VoxelizationPass::uploadBuffers(RenderContext* pRenderContext)
     uint totalNodeCount = (uint)polygonGenerator.gBuffer.size();
 
     // gBuffer: per-node VoxelData (placeholder, filled by GPU)
-    gBuffer = mpDevice->createStructuredBuffer(sizeof(VoxelData), totalNodeCount,
-                                               ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess);
+    gBuffer = mpDevice->createStructuredBuffer(
+        sizeof(VoxelData), totalNodeCount, ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
+    );
     gBuffer->setBlob(polygonGenerator.gBuffer.data(), 0, totalNodeCount * sizeof(VoxelData));
 
     // pBuffer: per-node Ellipsoid (filled by GPU alongside gBuffer)
-    pBuffer = mpDevice->createStructuredBuffer(sizeof(Ellipsoid), totalNodeCount, ResourceBindFlags::UnorderedAccess);
+    pBuffer = mpDevice->createStructuredBuffer(
+        sizeof(Ellipsoid), totalNodeCount, ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
+    );
 
     // polygonRangeBuffer: per-node range info
     polygonRangeBuffer = mpDevice->createStructuredBuffer(
-        sizeof(PolygonRange), totalNodeCount, ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess);
+        sizeof(PolygonRange), totalNodeCount, ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
+    );
     polygonRangeBuffer->setBlob(polygonGenerator.polygonRangeBuffer.data(), 0, totalNodeCount * sizeof(PolygonRange));
 
     // octreeBuffer: OctreeNode array (BFS order)
     uint octreeNodeCount = (uint)polygonGenerator.mOctreeNodes.size();
-    octreeBuffer = mpDevice->createStructuredBuffer(
-        sizeof(OctreeNode), octreeNodeCount, ResourceBindFlags::ShaderResource);
+    octreeBuffer = mpDevice->createStructuredBuffer(sizeof(OctreeNode), octreeNodeCount, ResourceBindFlags::ShaderResource);
     octreeBuffer->setBlob(polygonGenerator.mOctreeNodes.data(), 0, octreeNodeCount * sizeof(OctreeNode));
 
     // Store in static storage for file write
@@ -296,8 +299,7 @@ void VoxelizationPass::uploadBuffers(RenderContext* pRenderContext)
 
     if (mEnableDebug)
     {
-        std::cout << "[Upload] totalNodeCount=" << totalNodeCount
-                  << " octreeNodeCount=" << octreeNodeCount
+        std::cout << "[Upload] totalNodeCount=" << totalNodeCount << " octreeNodeCount=" << octreeNodeCount
                   << " maxDepth=" << polygonGenerator.mOctreeMaxDepth << std::endl;
         std::cout << "[Upload] level node counts: ";
         for (uint l = 0; l <= polygonGenerator.mOctreeMaxDepth; l++)
@@ -395,8 +397,7 @@ void VoxelizationPass::outputDebugInfo()
 
     std::cout << "===== Octree Debug Info =====" << std::endl;
     std::cout << "Max Depth: " << polygonGenerator.mOctreeMaxDepth << std::endl;
-    std::cout << "Total nodes: " << totalNodeCount
-              << " (internal=" << internalCount << ", leaf=" << leafCount << ")" << std::endl;
+    std::cout << "Total nodes: " << totalNodeCount << " (internal=" << internalCount << ", leaf=" << leafCount << ")" << std::endl;
     std::cout << "Solid voxel count (leaf): " << gridData.solidVoxelCount << std::endl;
     std::cout << "Grid resolution: " << ToString((int3)gridData.voxelCount) << std::endl;
 
@@ -415,8 +416,8 @@ void VoxelizationPass::outputDebugInfo()
         totalPolygons += polyCount;
 
         uint voxelWidth = 1u << (polygonGenerator.mOctreeMaxDepth - l);
-        std::cout << "  Level " << l << ": " << nodeCount << " nodes, "
-                  << polyCount << " polygons (voxel width=" << voxelWidth << ")" << std::endl;
+        std::cout << "  Level " << l << ": " << nodeCount << " nodes, " << polyCount << " polygons (voxel width=" << voxelWidth << ")"
+                  << std::endl;
     }
     std::cout << "Total polygons (all levels): " << totalPolygons << std::endl;
 
@@ -436,11 +437,15 @@ void VoxelizationPass::outputDebugInfo()
             // Check that children are at valid indices
             uint childCount = 0;
             uint temp = node.childMask;
-            while (temp) { childCount += temp & 1; temp >>= 1; }
+            while (temp)
+            {
+                childCount += temp & 1;
+                temp >>= 1;
+            }
             if (node.childBase + childCount > polygonGenerator.mOctreeNodes.size())
             {
-                std::cerr << "  FAIL: node[" << i << "] childBase=" << node.childBase
-                          << " + count=" << childCount << " > total=" << polygonGenerator.mOctreeNodes.size() << std::endl;
+                std::cerr << "  FAIL: node[" << i << "] childBase=" << node.childBase << " + count=" << childCount
+                          << " > total=" << polygonGenerator.mOctreeNodes.size() << std::endl;
                 valid = false;
             }
         }
@@ -478,7 +483,7 @@ std::string VoxelizationPass::getFileName()
     oss << ToString((int3)VoxelizationBase::GlobalGridData.voxelCount);
     oss << "_";
     oss << std::to_string(mSampleFrequency);
-    oss << "_hier";  // mark as hierarchical
+    oss << "_hier"; // mark as hierarchical
     oss << ".bin";
     return oss.str();
 }
@@ -488,8 +493,7 @@ uint64_t VoxelizationPass::morton3(uint32_t x, uint32_t y, uint32_t z)
     uint64_t result = 0;
     for (int i = 0; i < 21; i++)
     {
-        result |= ((uint64_t)(x & 1) << (3 * i)) | ((uint64_t)(y & 1) << (3 * i + 1)) |
-                  ((uint64_t)(z & 1) << (3 * i + 2));
+        result |= ((uint64_t)(x & 1) << (3 * i)) | ((uint64_t)(y & 1) << (3 * i + 1)) | ((uint64_t)(z & 1) << (3 * i + 2));
         x >>= 1;
         y >>= 1;
         z >>= 1;
@@ -514,10 +518,11 @@ void VoxelizationPass::write(std::string fileName, void* pGBuffer)
 
     uint32_t maxDepth = polygonGenerator.mOctreeMaxDepth;
     f.write(reinterpret_cast<const char*>(&maxDepth), sizeof(uint32_t));
-    f.write(reinterpret_cast<const char*>(polygonGenerator.mOctreeNodeCounts.data()),
-            polygonGenerator.mOctreeNodeCounts.size() * sizeof(uint32_t));
-    f.write(reinterpret_cast<const char*>(polygonGenerator.mOctreeNodes.data()),
-            polygonGenerator.mOctreeNodes.size() * sizeof(OctreeNode));
+    f.write(
+        reinterpret_cast<const char*>(polygonGenerator.mOctreeNodeCounts.data()),
+        polygonGenerator.mOctreeNodeCounts.size() * sizeof(uint32_t)
+    );
+    f.write(reinterpret_cast<const char*>(polygonGenerator.mOctreeNodes.data()), polygonGenerator.mOctreeNodes.size() * sizeof(OctreeNode));
 
     f.write(reinterpret_cast<const char*>(pGBuffer), polygonGenerator.gBuffer.size() * sizeof(VoxelData));
 
@@ -560,7 +565,11 @@ uint32_t VoxelizationPass::findNodeByLODAndCell(int3 targetCellInt, uint32_t tar
         {
             uint32_t childOffset = node.childMask & ((1u << childSlot) - 1);
             uint32_t childIdx = 0;
-            while (childOffset) { childIdx += childOffset & 1; childOffset >>= 1; }
+            while (childOffset)
+            {
+                childIdx += childOffset & 1;
+                childOffset >>= 1;
+            }
             nodeIndex = node.childBase + childIdx;
         }
         else
@@ -571,8 +580,12 @@ uint32_t VoxelizationPass::findNodeByLODAndCell(int3 targetCellInt, uint32_t tar
     return UINT32_MAX;
 }
 
-void VoxelizationPass::validateProjection(RenderContext* pRenderContext, uint32_t lodLevel,
-                                          int3 cellInt, const std::vector<float3>& directions)
+void VoxelizationPass::validateProjection(
+    RenderContext* pRenderContext,
+    uint32_t lodLevel,
+    int3 cellInt,
+    const std::vector<float3>& directions
+)
 {
     if (directions.empty())
         return;
@@ -580,8 +593,7 @@ void VoxelizationPass::validateProjection(RenderContext* pRenderContext, uint32_
     uint32_t targetIdx = findNodeByLODAndCell(cellInt, lodLevel);
     if (targetIdx == UINT32_MAX)
     {
-        std::cerr << "[Validate] Node not found at LOD=" << lodLevel
-                  << " cellInt=" << ToString(cellInt) << std::endl;
+        std::cerr << "[Validate] Node not found at LOD=" << lodLevel << " cellInt=" << ToString(cellInt) << std::endl;
         return;
     }
 
@@ -618,17 +630,11 @@ void VoxelizationPass::validateProjection(RenderContext* pRenderContext, uint32_
     uint dirCount = (uint)directions.size();
 
     // Upload directions buffer
-    auto dirBuffer = mpDevice->createStructuredBuffer(
-        sizeof(float3), dirCount,
-        ResourceBindFlags::ShaderResource
-    );
+    auto dirBuffer = mpDevice->createStructuredBuffer(sizeof(float3), dirCount, ResourceBindFlags::ShaderResource);
     dirBuffer->setBlob(directions.data(), 0, dirCount * sizeof(float3));
 
     // Create output buffer
-    auto outputBuffer = mpDevice->createStructuredBuffer(
-        sizeof(DirectionValidation), dirCount,
-        ResourceBindFlags::UnorderedAccess
-    );
+    auto outputBuffer = mpDevice->createStructuredBuffer(sizeof(DirectionValidation), dirCount, ResourceBindFlags::UnorderedAccess);
 
     ShaderVar var = mValidationPass->getRootVar();
     var["polygonBuffer"] = polygonGroup.get(batchIdx);
@@ -648,33 +654,22 @@ void VoxelizationPass::validateProjection(RenderContext* pRenderContext, uint32_
     // Readback
     ref<Buffer> cpuBuffer = copyToCpu(mpDevice, pRenderContext, outputBuffer);
     pRenderContext->submit(true);
-    const DirectionValidation* pResults =
-        reinterpret_cast<const DirectionValidation*>(cpuBuffer->map());
+    const DirectionValidation* pResults = reinterpret_cast<const DirectionValidation*>(cpuBuffer->map());
 
     std::cout << "\n===== SH Validation Results =====" << std::endl;
-    std::cout << "LOD=" << lodLevel << " cellInt=" << ToString(cellInt)
-              << " gbIndex=" << targetIdx << " batch=" << batchIdx << std::endl;
+    std::cout << "LOD=" << lodLevel << " cellInt=" << ToString(cellInt) << " gbIndex=" << targetIdx << " batch=" << batchIdx << std::endl;
     std::cout << "DirectionCount=" << dirCount << std::endl;
     std::cout << std::endl;
     std::cout << std::fixed << std::setprecision(6);
     for (uint i = 0; i < dirCount; i++)
     {
         const auto& r = pResults[i];
-        float visError = (r.exactVisibleArea > 0)
-            ? abs(r.shVisibleArea - r.exactVisibleArea) / r.exactVisibleArea * 100.0f
-            : 0.0f;
-        float totalError = (r.exactTotalArea > 0)
-            ? abs(r.shTotalArea - r.exactTotalArea) / r.exactTotalArea * 100.0f
-            : 0.0f;
+        float visError = (r.exactVisibleArea > 0) ? abs(r.shVisibleArea - r.exactVisibleArea) / r.exactVisibleArea * 100.0f : 0.0f;
+        float totalError = (r.exactTotalArea > 0) ? abs(r.shTotalArea - r.exactTotalArea) / r.exactTotalArea * 100.0f : 0.0f;
 
         std::cout << "Dir[" << i << "] (" << r.direction.x << "," << r.direction.y << "," << r.direction.z << ")"
-                  << "  visExact=" << r.exactVisibleArea
-                  << " visSH=" << r.shVisibleArea
-                  << " err=" << visError << "%"
-                  << "  |  totExact=" << r.exactTotalArea
-                  << " totSH=" << r.shTotalArea
-                  << " err=" << totalError << "%"
-                  << std::endl;
+                  << "  visExact=" << r.exactVisibleArea << " visSH=" << r.shVisibleArea << " err=" << visError << "%"
+                  << "  |  totExact=" << r.exactTotalArea << " totSH=" << r.shTotalArea << " err=" << totalError << "%" << std::endl;
     }
     std::cout << "=================================\n" << std::endl;
 
