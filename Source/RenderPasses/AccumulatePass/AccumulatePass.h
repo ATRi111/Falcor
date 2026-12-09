@@ -29,6 +29,7 @@
 #include "Falcor.h"
 #include "RenderGraph/RenderPass.h"
 #include "RenderGraph/RenderPassHelpers.h"
+#include "Utils/Timing/Profiler.h"
 
 using namespace Falcor;
 
@@ -118,6 +119,8 @@ protected:
 
     /// Number of accumulated frames. This is reset upon changes.
     uint32_t mFrameCount = 0;
+    /// 满帧时是否已输出过 GPU 时间（reset 时清除）。
+    bool mTimingReported = false;
     /// Current frame dimension in pixels.
     uint2 mFrameDim = {0, 0};
     /// Last frame running sum. Used in Single and SingleKahan mode.

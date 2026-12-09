@@ -8,7 +8,11 @@
 #include "Math/VoxelizationUtility.h"
 #include "Math/Random.h"
 #include "VoxelizationShared.slang"
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
 #include <random>
+#include <sstream>
 using namespace Falcor;
 
 inline std::string ToString(float3 v)
@@ -21,7 +25,8 @@ inline std::string ToString(float3 v)
 
 inline uint nextPowerOfTwo(uint v)
 {
-    if (v <= 1) return 1;
+    if (v <= 1)
+        return 1;
     v--;
     v |= v >> 1;
     v |= v >> 2;
@@ -40,6 +45,17 @@ inline std::string ToString(int3 v)
 {
     std::ostringstream oss;
     oss << "(" << v.x << ", " << v.y << ", " << v.z << ")";
+    return oss.str();
+}
+
+// 两种 SolidRate：叶子节点数 / 场景 AABB 体素数（叶子节点数 / 整个网格体素数）
+inline std::string formatSolidRate(GridData& gd, const std::vector<uint32_t>& octreeNodeCounts)
+{
+    size_t leafCount = octreeNodeCounts.empty() ? 0 : octreeNodeCounts.back();
+    float aabbRate = gd.aabbVoxelCountTotal() > 0 ? (float)leafCount / (float)gd.aabbVoxelCountTotal() : 0.f;
+    float fullRate = gd.totalVoxelCount() > 0 ? (float)leafCount / (float)gd.totalVoxelCount() : 0.f;
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(4) << aabbRate << "(" << fullRate << ")";
     return oss.str();
 }
 
@@ -95,6 +111,13 @@ public:
         // 计算单个正方体体素的物理边长
         float s = maxDim / (float)N;
         GlobalGridData.voxelSize = float3(s);
+
+        // 场景 AABB 实际占据的体素数（各轴独立计算，向上取整）
+        GlobalGridData.aabbVoxelCount = uint3(
+            std::min((uint)N, (uint)std::ceil(diag.x / s)),
+            std::min((uint)N, (uint)std::ceil(diag.y / s)),
+            std::min((uint)N, (uint)std::ceil(diag.z / s))
+        );
 
         // 以场景中心为原点，计算体素网格的最小角起点（gridMin）
         GlobalGridData.gridMin = center - 0.5f * s * float3(N);
@@ -226,8 +249,7 @@ public:
             uint effectiveLimit = std::min(maxPolygonCount, kSafePerNodePolygonLimit);
             if (n > effectiveLimit)
             {
-                logWarning("setBlob: node has " + std::to_string(n) + " polygons, capping to " +
-                           std::to_string(effectiveLimit));
+                logWarning("setBlob: node has " + std::to_string(n) + " polygons, capping to " + std::to_string(effectiveLimit));
                 n = effectiveLimit;
             }
 

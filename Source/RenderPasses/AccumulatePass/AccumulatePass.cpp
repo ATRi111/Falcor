@@ -27,6 +27,7 @@
  **************************************************************************/
 #include "AccumulatePass.h"
 #include "RenderGraph/RenderPassStandardFlags.h"
+#include <iostream>
 
 static void regAccumulatePass(pybind11::module& m)
 {
@@ -283,6 +284,37 @@ void AccumulatePass::accumulate(RenderContext* pRenderContext, const ref<Texture
         mFrameCount++;
     }
 
+    // 累积到设定帧数后，输出 Profiler 中全部事件的平均 GPU 时间一次
+    if (mMaxFrameCount > 0 && mFrameCount == mMaxFrameCount && !mTimingReported)
+    {
+        auto pProfiler = mpDevice->getProfiler();
+        if (!pProfiler || !pProfiler->isEnabled())
+        {
+            std::cout << "Profiler is disabled. Press P to enable." << std::endl;
+        }
+        else
+        {
+            const auto& events = pProfiler->getEvents();
+            std::cout << "===== Profiler average GPU time over " << mMaxFrameCount << " frames =====" << std::endl;
+            if (events.empty())
+            {
+                std::cout << "No profiler events recorded (FALCOR_ENABLE_PROFILER may be off)." << std::endl;
+            }
+            else
+            {
+                for (const Profiler::Event* pEvent : events)
+                {
+                    if (!pEvent)
+                        continue;
+                    float avgMs = pEvent->getGpuTimeAverage();
+                    if (avgMs >= 0.f)
+                        std::cout << "  " << pEvent->getName() << ": " << avgMs << " ms" << std::endl;
+                }
+            }
+        }
+        mTimingReported = true;
+    }
+
     // Run the accumulation program.
     auto pProgram = mpProgram[mPrecisionMode];
     FALCOR_ASSERT(pProgram);
@@ -375,6 +407,7 @@ void AccumulatePass::setEnabled(bool enabled)
 void AccumulatePass::reset()
 {
     mFrameCount = 0;
+    mTimingReported = false;
 }
 
 void AccumulatePass::prepareAccumulation(RenderContext* pRenderContext, uint32_t width, uint32_t height)

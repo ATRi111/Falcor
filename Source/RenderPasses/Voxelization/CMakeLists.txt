@@ -22,6 +22,9 @@ target_sources(Voxelization PRIVATE
     VoxelizationBase.h
     VoxelizationBase.cpp
 
+    VoxelFileIO.h
+    VoxelFileIO.cpp
+
     VoxelizationShared.slang
     Shading.slang
     MixLightSampler.slang

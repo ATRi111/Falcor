@@ -1,7 +1,6 @@
 #pragma once
 #include "VoxelizationBase.h"
 #include "Math/SphericalHarmonics.slang"
-#include <fstream>
 #include <filesystem>
 
 using namespace Falcor;
@@ -23,8 +22,6 @@ public:
     virtual void setScene(RenderContext* pRenderContext, const ref<Scene>& pScene) override;
 
 private:
-    bool tryRead(std::ifstream& f, size_t& offset, size_t bytes, void* dst, size_t fileSize);
-
     GridData& gridData;
 
     ref<ComputePass> mPreparePass;

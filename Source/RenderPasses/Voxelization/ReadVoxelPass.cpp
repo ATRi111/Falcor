@@ -1,4 +1,5 @@
 #include "ReadVoxelPass.h"
+#include "VoxelFileIO.h"
 #include "Shading.slang"
 #include "RenderGraph/RenderPassStandardFlags.h"
 
@@ -59,77 +60,28 @@ void ReadVoxelPass::execute(RenderContext* pRenderContext, const RenderData& ren
 
     GridData& gd = VoxelizationBase::GlobalGridData;
 
-    std::ifstream f;
-    f.open(filePaths[selectedFile], std::ios::binary | std::ios::ate);
-    if (!f.is_open())
+    VoxelFileData fileData;
+    if (!VoxelFileIO::read(filePaths[selectedFile], fileData))
         return;
-
-    std::cout << "Reading voxel data from: " << filePaths[selectedFile] << std::endl;
-    size_t fileSize = std::filesystem::file_size(filePaths[selectedFile]);
-    size_t offset = 0;
-
-    // Read GridData header
-    tryRead(f, offset, sizeof(GridData), &gd, fileSize);
-
-    // Read octree header
-    uint32_t maxDepth = 0;
-    tryRead(f, offset, sizeof(uint32_t), &maxDepth, fileSize);
-
-    std::vector<uint32_t> nodeCounts(maxDepth + 1);
-    tryRead(f, offset, (maxDepth + 1) * sizeof(uint32_t), nodeCounts.data(), fileSize);
-
-    uint32_t totalNodes = 0;
-    for (uint32_t i = 0; i <= maxDepth; i++)
-        totalNodes += nodeCounts[i];
-
-    std::cout << "Octree: maxDepth=" << maxDepth << ", totalNodes=" << totalNodes;
-
-    // Read all octree nodes
-    std::vector<OctreeNode> octreeNodes(totalNodes);
-    tryRead(f, offset, totalNodes * sizeof(OctreeNode), octreeNodes.data(), fileSize);
-
-    // Read VoxelData
-    std::vector<VoxelData> voxelData(gd.solidVoxelCount);
-    tryRead(f, offset, gd.solidVoxelCount * sizeof(VoxelData), voxelData.data(), fileSize);
-
-    float maxArea = 0, minArea = FLT_MAX;
-    uint zeroAreaCount = 0;
-    for (auto& vd : voxelData)
-    {
-        float a = vd.ABSDF.area;
-        maxArea = max(maxArea, a);
-        minArea = min(minArea, a);
-        if (a <= 0) zeroAreaCount++;
-    }
-    std::cout << "VoxelData area: min=" << minArea << " max=" << maxArea
-            << " zeroCount=" << zeroAreaCount << "/" << voxelData.size() << std::endl;
-
-    f.close();
-
-    std::cout << ", solidVoxels=" << gd.solidVoxelCount << std::endl;
-    for (uint32_t i = 0; i <= maxDepth; i++)
-        std::cout << "  Level " << i << ": " << nodeCounts[i] << " nodes" << std::endl;
+    gd = fileData.gridData;
+    uint32_t maxDepth = fileData.maxDepth;
+    uint32_t totalNodes = (uint32_t)fileData.octreeNodes.size();
+    const auto& voxelData = fileData.voxelData;
 
     // Create GPU buffer for octree nodes
-    auto pOctreeBuffer = mpDevice->createStructuredBuffer(
-        sizeof(OctreeNode), totalNodes, ResourceBindFlags::ShaderResource
-    );
-    pOctreeBuffer->setBlob(octreeNodes.data(), 0, totalNodes * sizeof(OctreeNode));
+    auto pOctreeBuffer = mpDevice->createStructuredBuffer(sizeof(OctreeNode), totalNodes, ResourceBindFlags::ShaderResource);
+    pOctreeBuffer->setBlob(fileData.octreeNodes.data(), 0, totalNodes * sizeof(OctreeNode));
 
     // Create temp VoxelData buffer and upload
-    auto pVoxelDataBuffer = mpDevice->createStructuredBuffer(
-        sizeof(VoxelData), gd.solidVoxelCount, ResourceBindFlags::ShaderResource
-    );
+    auto pVoxelDataBuffer = mpDevice->createStructuredBuffer(sizeof(VoxelData), gd.solidVoxelCount, ResourceBindFlags::ShaderResource);
     pVoxelDataBuffer->setBlob(voxelData.data(), 0, gd.solidVoxelCount * sizeof(VoxelData));
 
     // Create gBuffer/pBuffer
     auto pGBuffer = mpDevice->createStructuredBuffer(
-        sizeof(TEBSDF), gd.solidVoxelCount,
-        ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
+        sizeof(TEBSDF), gd.solidVoxelCount, ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
     );
     auto pPBuffer = mpDevice->createStructuredBuffer(
-        sizeof(Ellipsoid), gd.solidVoxelCount,
-        ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
+        sizeof(Ellipsoid), gd.solidVoxelCount, ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
     );
 
     // Prepare pass: split VoxelData into TEBSDF and Ellipsoid
@@ -151,7 +103,7 @@ void ReadVoxelPass::execute(RenderContext* pRenderContext, const RenderData& ren
     VoxelizationBase::PBuffer = pPBuffer;
     VoxelizationBase::OctreeBuffer = pOctreeBuffer;
     VoxelizationBase::OctreeMaxDepth = maxDepth;
-    VoxelizationBase::OctreeNodeCounts = std::move(nodeCounts);
+    VoxelizationBase::OctreeNodeCounts = std::move(fileData.nodeCounts);
 
     pRenderContext->submit(true);
     mComplete = true;
@@ -163,18 +115,7 @@ void ReadVoxelPass::renderUI(Gui::Widgets& widget)
 {
     if (VoxelizationBase::FileUpdated)
     {
-        filePaths.clear();
-        std::error_code ec;
-        if (std::filesystem::exists(VoxelizationBase::ResourceFolder, ec))
-        {
-            for (std::filesystem::directory_iterator it(VoxelizationBase::ResourceFolder, ec), end;
-                 !ec && it != end;
-                 it.increment(ec))
-            {
-                if (it->is_regular_file(ec) && !ec)
-                    filePaths.push_back(it->path());
-            }
-        }
+        filePaths = VoxelFileIO::listFiles();
         VoxelizationBase::FileUpdated = false;
     }
     Gui::DropdownList list;
@@ -186,20 +127,12 @@ void ReadVoxelPass::renderUI(Gui::Widgets& widget)
 
     if (mpScene && !filePaths.empty() && widget.button("Read"))
     {
-        // Read GridData header from the selected file
-        std::ifstream f;
-        f.open(filePaths[selectedFile], std::ios::binary | std::ios::ate);
-        if (!f.is_open())
-            return;
-
-        size_t fileSize = std::filesystem::file_size(filePaths[selectedFile]);
-        size_t offset = 0;
-        tryRead(f, offset, sizeof(GridData), &gridData, fileSize);
-        f.close();
-
-        requestRecompile();
-        mComplete = false;
-        mOptionsChanged = true;
+        if (VoxelFileIO::readHeader(filePaths[selectedFile], gridData))
+        {
+            requestRecompile();
+            mComplete = false;
+            mOptionsChanged = true;
+        }
     }
 
     widget.text("Voxel Size: " + ToString(gridData.voxelSize));
@@ -208,7 +141,7 @@ void ReadVoxelPass::renderUI(Gui::Widgets& widget)
     widget.text("Hyper Block Count: " + ToString((int3)gridData.hyperBlockCount3D()));
     widget.text("Grid Min: " + ToString(gridData.gridMin));
     widget.text("Solid Voxel Count: " + std::to_string(gridData.solidVoxelCount));
-    widget.text("Solid Rate: " + std::to_string(gridData.solidVoxelCount / (float)gridData.totalVoxelCount()));
+    widget.text("Solid Rate: " + formatSolidRate(gridData, VoxelizationBase::OctreeNodeCounts));
     widget.text("Max Polygon Count: " + std::to_string(gridData.maxPolygonCount));
     widget.text("Total Polygon Count: " + std::to_string(gridData.totalPolygonCount));
 
@@ -225,17 +158,4 @@ void ReadVoxelPass::renderUI(Gui::Widgets& widget)
 void ReadVoxelPass::setScene(RenderContext* pRenderContext, const ref<Scene>& pScene)
 {
     mpScene = pScene;
-}
-
-bool ReadVoxelPass::tryRead(std::ifstream& f, size_t& offset, size_t bytes, void* dst, size_t fileSize)
-{
-    if (offset + bytes > fileSize)
-        return false;
-    if (dst)
-    {
-        f.seekg(offset, std::ios::beg);
-        f.read(reinterpret_cast<char*>(dst), bytes);
-    }
-    offset += bytes;
-    return true;
 }

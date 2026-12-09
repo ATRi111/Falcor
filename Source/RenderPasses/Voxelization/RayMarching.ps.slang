@@ -13,6 +13,10 @@ import Utils.Sampling.UniformSampleGenerator;
 #define MAX_OCTREE_DEPTH 12
 #endif
 
+#ifndef DYNAMIC_LOD
+#define DYNAMIC_LOD 0
+#endif
+
 #define RAY_BIAS 1e-4f // cell-space t-offset to avoid self-intersection
 
 StructuredBuffer<TEBSDF> gBuffer;
@@ -42,7 +46,7 @@ cbuffer CB
     float4 clearColor;
     uint2 selectedPixel;
     float tanHalfFovY;  // tan(FovY / 2), for primary ray cone
-    int forcedLOD;      // -1=disabled, 0=finest leaf, N=stop N levels above leaf
+    uint renderMaxDepth; // 渲染时"以为"的树最大深度，<= octreeMaxDepth，用于测不同最大分辨率
 }
 
 // Ray cone: represents the angular footprint of a ray
@@ -151,7 +155,7 @@ struct StackEntry
 // Parameterized octree traversal using a stack ordered by ray-t
 // Each internal node: intersect children AABBs → sort by tMin → push (far to near)
 // Leaf node: test voxel; on miss the next stack entry is already the next cell along the ray
-HitResult rayMarching(float3 from, float3 direction, float maxDistance, bool ignoreFirst, RayCone cone, float initialDistance)
+HitResult rayMarching(float3 from, float3 direction, float maxDistance, bool ignoreFirst, RayCone cone, float initialDistance, uint stopDepth)
 {
     direction = normalizeSafe(direction);
     if (all(direction == float3(0)))
@@ -189,54 +193,50 @@ HitResult rayMarching(float3 from, float3 direction, float maxDistance, bool ign
 
         OctreeNode node = octreeBuffer[entry.nodeIndex];
 
-        // --- Leaf node ---
-        if (entry.level == octreeMaxDepth || node.childMask == 0)
+        // --- Shading node: 叶子、空节点提前终止，或到达 stopDepth ---
+        // stopDepth < octreeMaxDepth 时，把粗节点当作一个"大体素"着色
+        bool isLeaf = entry.level == octreeMaxDepth || node.childMask == 0;
+        if (isLeaf || entry.level >= stopDepth)
         {
             uint gbIndex = node.dataIndex;
             int3 cellInt = entry.nodeMin;
             if (!outsideGrid(cellInt))
             {
                 float3 hitPoint = rayOrigin + (entry.tMin + RAY_BIAS) * direction;
-                HitResult hit = rayHitVoxel(hitPoint, direction, cellInt, gbIndex);
-                if (hit.hit)
-                    return hit;
-            }
-            continue;
-        }
+                uint nodeSize = 1u << (octreeMaxDepth - entry.level);
 
-        // --- Forced LOD stop: treat coarser node as a "voxel" ---
-        uint nodeLOD = octreeMaxDepth - entry.level;
-        if (forcedLOD > 0 && (int)nodeLOD == forcedLOD)
-        {
-            uint gbIndex = node.dataIndex;
-            uint nodeSize = 1u << (octreeMaxDepth - entry.level);
-            float3 hitPoint = rayOrigin + (entry.tMin + RAY_BIAS) * direction;
-
-            // Convert to node-normalized space [0,1]^3
-            // nodeMin is in leaf-voxel space; node spans [nodeMin, nodeMin+nodeSize]
-            float3 localHit = (hitPoint - float3(entry.nodeMin)) / float(nodeSize);
+                if (nodeSize == 1)
+                {
+                    HitResult hit = rayHitVoxel(hitPoint, direction, cellInt, gbIndex);
+                    if (hit.hit)
+                        return hit;
+                }
+                else
+                {
+                    // 粗节点跨多个体素：命中点先归一化到节点局部 [0,1]^3 再做椭球求交
+                    float3 from = (hitPoint - float3(entry.nodeMin)) / float(nodeSize);
 
 #if CHECK_ELLIPSOID
-            Ellipsoid e = pBuffer[gbIndex];
-            float3 from = localHit;
-            int3 signs = int3(sign(direction));
-            float3 border = float3(signs + 1) * 0.5f;
-            float3 tToBorder = (border - from) / direction;
-            float tMinLocal = 2.0f;
-            if (direction.x != 0 && tToBorder.x < tMinLocal) tMinLocal = tToBorder.x;
-            if (direction.y != 0 && tToBorder.y < tMinLocal) tMinLocal = tToBorder.y;
-            if (direction.z != 0 && tToBorder.z < tMinLocal) tMinLocal = tToBorder.z;
-            if (tMinLocal < 0) tMinLocal = 0;
-            float3 to = from + tMinLocal * direction;
-            float2 inOut = e.clip(from, to);
-            if (inOut.x < 0)
-                continue; // ellipsoid miss at this LOD
-            float3 hitLocal = from + inOut.x * (to - from);
-#else
-            float3 hitLocal = localHit;
+                    Ellipsoid e = pBuffer[gbIndex];
+                    int3 signs = int3(sign(direction));
+                    float3 border = float3(signs + 1) * 0.5f;
+                    float3 tToBorder = (border - from) / direction;
+                    float tMinLocal = 2.0f;
+                    if (direction.x != 0 && tToBorder.x < tMinLocal) tMinLocal = tToBorder.x;
+                    if (direction.y != 0 && tToBorder.y < tMinLocal) tMinLocal = tToBorder.y;
+                    if (direction.z != 0 && tToBorder.z < tMinLocal) tMinLocal = tToBorder.z;
+                    if (tMinLocal < 0) tMinLocal = 0;
+                    float3 to = from + tMinLocal * direction;
+                    float2 inOut = e.clip(from, to);
+                    if (inOut.x < 0)
+                        continue; // 该 LOD 下椭球未命中
+                    from = from + inOut.x * (to - from);
 #endif
-            float3 hitCell = float3(entry.nodeMin) + hitLocal * float(nodeSize);
-            return { true, int3(floor(hitCell)), hitCell, gbIndex };
+                    float3 hitCell = float3(entry.nodeMin) + from * float(nodeSize);
+                    return { true, int3(floor(hitCell)), hitCell, gbIndex };
+                }
+            }
+            continue;
         }
 
         // --- Internal node: collect intersecting children ---
@@ -310,7 +310,7 @@ HitResult rayMarching(float3 from, float3 direction, float maxDistance, bool ign
 
 float calcTrasmissionVisibility(HitResult hit, float3 direction, RayCone cone)
 {
-    hit = rayMarching(hit.cell, direction, -1, true, cone, 0);
+    hit = rayMarching(hit.cell, direction, -1, true, cone, 0, renderMaxDepth);
     return hit.hit ? 0 : 1;
 }
 
@@ -320,7 +320,7 @@ float calcLightVisibility(HitResult hit, float3 direction, float3 mainNormal, fl
     if (distance >= 0 && distance <= ignoreDistance)
         return 1;
     float3 from = hit.cell + shadowBias * mainNormal;
-    hit = rayMarching(from, direction, distance - ignoreDistance, true, cone, 0);
+    hit = rayMarching(from, direction, distance - ignoreDistance, true, cone, 0, renderMaxDepth);
     return hit.hit ? 0 : 1;
 }
 
@@ -338,7 +338,7 @@ float3 coverageTest(HitResult hit, float3 direction, RayCone cone)
             coverage = 1;
             break;
         }
-        hit = rayMarching(hit.cell, direction, -1, true, cone, 0);
+        hit = rayMarching(hit.cell, direction, -1, true, cone, 0, renderMaxDepth);
         if (!hit.hit)
             break;
         offset = hit.gbIndex;
@@ -447,7 +447,8 @@ float3 shadingGlobal(HitResult hit, float3 v, inout UniformSampleGenerator sg, R
         float spreadTan = tan(min(rough, 0.995f) * 1.57f); // rough→[0, ~86°], tan≈14 max
         RayCone nextCone = { max(cone.tanHalfAngle, spreadTan) };
 
-        hits[i + 1] = rayMarching(hits[i].cell, ls[i], -1, true, nextCone, 0);
+        // DYNAMIC_LOD 暂不实现：secondary ray 与 primary 使用相同 stopDepth
+        hits[i + 1] = rayMarching(hits[i].cell, ls[i], -1, true, nextCone, 0, renderMaxDepth);
         if (!hits[i + 1].hit)
         {
             leaveGrid = true;
@@ -545,7 +546,7 @@ PsOut main(float2 texCoord: TEXCOORD, float4 pos: SV_POSITION)
     UniformSampleGenerator sg = UniformSampleGenerator(pixel, frameIndex);
     from = from + (inOut.x + 1e-6) * delta;
     float initialDistance = (inOut.x + 1e-6) * length(delta);
-    HitResult hit = rayMarching(from, direction, -1, false, primaryCone, initialDistance);
+    HitResult hit = rayMarching(from, direction, -1, false, primaryCone, initialDistance, renderMaxDepth);
 
     if (all(pixel == selectedPixel))
     {

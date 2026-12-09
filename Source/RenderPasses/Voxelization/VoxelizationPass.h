@@ -29,7 +29,6 @@ public:
     void analyzeAllNodes(RenderContext* pRenderContext);
     void readbackAndWrite(RenderContext* pRenderContext);
     void outputDebugInfo();
-    std::string getFileName();
 
     // Find a node's gBuffer index by traversing the octree from root
     uint32_t findNodeByLODAndCell(int3 targetCellInt, uint32_t targetLOD);
@@ -42,8 +41,6 @@ public:
     static uint64_t morton3(uint32_t x, uint32_t y, uint32_t z);
 
 protected:
-    void write(std::string fileName, void* pGBuffer);
-
     ref<ComputePass> mAnalyzePolygonPass;
     ref<ComputePass> mLoadMeshPass;
     ref<ComputePass> mValidationPass;

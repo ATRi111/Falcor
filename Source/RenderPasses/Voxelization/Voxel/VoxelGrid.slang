@@ -14,12 +14,14 @@ struct GridData
     float3 gridMin;
     float3 voxelSize;
     uint3 voxelCount;
+    uint3 aabbVoxelCount; // 场景 AABB 在各轴占据的体素数（非立方体时小于 voxelCount）
     size_t solidVoxelCount;
     uint maxPolygonCount;
     uint totalPolygonCount;
 
     size_t totalVoxelCount() { return (size_t)voxelCount.x * (size_t)voxelCount.y * (size_t)voxelCount.z; }
-    uint2 blockCount2D()
+    size_t aabbVoxelCountTotal() { return (size_t)aabbVoxelCount.x * (size_t)aabbVoxelCount.y * (size_t)aabbVoxelCount.z; }
+    const uint2 blockCount2D()
     {
         return uint2((voxelCount.x + MIPMAP_SHRINK - 1) >> MIPMAP_SHRINK_BIT, (voxelCount.y + MIPMAP_SHRINK - 1) >> MIPMAP_SHRINK_BIT);
     }
@@ -187,9 +189,6 @@ inline float leaveHyperBlock(inout float3 cell, inout int3 cellInt, int3 directi
     cellInt = int3(cell + direction * 1e-3);
     return tMin;
 }
-
-
-
 
 #endif
 

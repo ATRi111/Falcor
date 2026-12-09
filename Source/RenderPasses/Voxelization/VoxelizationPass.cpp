@@ -1,6 +1,5 @@
 #include "VoxelizationPass.h"
-#include <filesystem>
-#include <fstream>
+#include "VoxelFileIO.h"
 #include <algorithm>
 #include <iomanip>
 
@@ -379,7 +378,12 @@ void VoxelizationPass::readbackAndWrite(RenderContext* pRenderContext)
     ref<Buffer> cpuGBuffer = copyToCpu(mpDevice, pRenderContext, gBuffer);
     pRenderContext->submit(true);
     void* pGBuffer_CPU = cpuGBuffer->map();
-    write(getFileName(), pGBuffer_CPU);
+    std::string fileName = VoxelFileIO::makeFileName(mpScene->getPath(), gridData.voxelCount, mSampleFrequency);
+    VoxelFileIO::write(
+        fileName, gridData, polygonGenerator.mOctreeMaxDepth,
+        polygonGenerator.mOctreeNodeCounts, polygonGenerator.mOctreeNodes,
+        pGBuffer_CPU, polygonGenerator.gBuffer.size()
+    );
     cpuGBuffer->unmap();
 
     Tools::Profiler::EndSample("Readback & Write");
@@ -456,38 +460,6 @@ void VoxelizationPass::outputDebugInfo()
     std::cout << "=============================" << std::endl;
 }
 
-// ========================================================================
-// File I/O
-// ========================================================================
-
-static std::string trim_non_alnum_ends(std::string s)
-{
-    auto is_alnum = [](unsigned char c) { return std::isalnum(c) != 0; };
-
-    size_t b = 0;
-    while (b < s.size() && !is_alnum((unsigned char)s[b]))
-        ++b;
-
-    size_t e = s.size();
-    while (e > b && !is_alnum((unsigned char)s[e - 1]))
-        --e;
-
-    return s.substr(b, e - b);
-}
-
-std::string VoxelizationPass::getFileName()
-{
-    std::ostringstream oss;
-    oss << trim_non_alnum_ends(mpScene->getPath().stem().string());
-    oss << "_";
-    oss << ToString((int3)VoxelizationBase::GlobalGridData.voxelCount);
-    oss << "_";
-    oss << std::to_string(mSampleFrequency);
-    oss << "_hier"; // mark as hierarchical
-    oss << ".bin";
-    return oss.str();
-}
-
 uint64_t VoxelizationPass::morton3(uint32_t x, uint32_t y, uint32_t z)
 {
     uint64_t result = 0;
@@ -499,35 +471,6 @@ uint64_t VoxelizationPass::morton3(uint32_t x, uint32_t y, uint32_t z)
         z >>= 1;
     }
     return result;
-}
-
-void VoxelizationPass::write(std::string fileName, void* pGBuffer)
-{
-    std::error_code ec;
-    std::filesystem::create_directories(VoxelizationBase::ResourceFolder, ec);
-
-    std::ofstream f;
-    std::string s = VoxelizationBase::ResourceFolder + fileName;
-    f.open(s, std::ios::binary);
-    if (!f.is_open())
-    {
-        logWarning("Failed to open voxel file for writing: " + s);
-        return;
-    }
-    f.write(reinterpret_cast<const char*>(&gridData), sizeof(GridData));
-
-    uint32_t maxDepth = polygonGenerator.mOctreeMaxDepth;
-    f.write(reinterpret_cast<const char*>(&maxDepth), sizeof(uint32_t));
-    f.write(
-        reinterpret_cast<const char*>(polygonGenerator.mOctreeNodeCounts.data()),
-        polygonGenerator.mOctreeNodeCounts.size() * sizeof(uint32_t)
-    );
-    f.write(reinterpret_cast<const char*>(polygonGenerator.mOctreeNodes.data()), polygonGenerator.mOctreeNodes.size() * sizeof(OctreeNode));
-
-    f.write(reinterpret_cast<const char*>(pGBuffer), polygonGenerator.gBuffer.size() * sizeof(VoxelData));
-
-    f.close();
-    VoxelizationBase::FileUpdated = true;
 }
 
 // ========================================================================

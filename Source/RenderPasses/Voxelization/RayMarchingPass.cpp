@@ -1,10 +1,13 @@
 #include "RayMarchingPass.h"
+#include "VoxelFileIO.h"
 #include "Shading.slang"
 #include "Math/SphericalHarmonics.slang"
 #include "RenderGraph/RenderPassStandardFlags.h"
 #include "Utils/Math/FalcorMath.h"
+#include "Utils/Timing/Profiler.h"
 #include <fstream>
 #include <filesystem>
+#include <iostream>
 
 namespace
 {
@@ -18,6 +21,7 @@ RayMarchingPass::RayMarchingPass(ref<Device> pDevice, const Properties& props)
     : RenderPass(pDevice), gridData(VoxelizationBase::GlobalGridData)
 {
     mpDevice = pDevice;
+
     mComplete = true;
     mShadowBias100 = 0.01f;
     mMinPdf100 = 0.1f;
@@ -91,78 +95,30 @@ void RayMarchingPass::execute(RenderContext* pRenderContext, const RenderData& r
 
         GridData& gd = VoxelizationBase::GlobalGridData;
 
-        std::ifstream f;
-        f.open(filePaths[selectedFile], std::ios::binary | std::ios::ate);
-        if (!f.is_open())
+        VoxelFileData fileData;
+        if (!VoxelFileIO::read(filePaths[selectedFile], fileData))
             return;
-
-        std::cout << "Reading voxel data from: " << filePaths[selectedFile] << std::endl;
-        size_t fileSize = std::filesystem::file_size(filePaths[selectedFile]);
-        size_t offset = 0;
-
-        // Read GridData header
-        tryRead(f, offset, sizeof(GridData), &gd, fileSize);
-
-        // Read octree header
-        uint32_t maxDepth = 0;
-        tryRead(f, offset, sizeof(uint32_t), &maxDepth, fileSize);
-
-        std::vector<uint32_t> nodeCounts(maxDepth + 1);
-        tryRead(f, offset, (maxDepth + 1) * sizeof(uint32_t), nodeCounts.data(), fileSize);
-
-        uint32_t totalNodes = 0;
-        for (uint32_t i = 0; i <= maxDepth; i++)
-            totalNodes += nodeCounts[i];
-
-        std::cout << "Octree: maxDepth=" << maxDepth << ", totalNodes=" << totalNodes;
-
-        // Read all octree nodes
-        std::vector<OctreeNode> octreeNodes(totalNodes);
-        tryRead(f, offset, totalNodes * sizeof(OctreeNode), octreeNodes.data(), fileSize);
-
-        // Read VoxelData
-        std::vector<VoxelData> voxelData(gd.solidVoxelCount);
-        tryRead(f, offset, gd.solidVoxelCount * sizeof(VoxelData), voxelData.data(), fileSize);
-
-        float maxArea = 0, minArea = FLT_MAX;
-        uint zeroAreaCount = 0;
-        for (auto& vd : voxelData)
-        {
-            float a = vd.ABSDF.area;
-            maxArea = max(maxArea, a);
-            minArea = min(minArea, a);
-            if (a <= 0) zeroAreaCount++;
-        }
-        std::cout << "VoxelData area: min=" << minArea << " max=" << maxArea
-                  << " zeroCount=" << zeroAreaCount << "/" << voxelData.size() << std::endl;
-
-        f.close();
-
-        std::cout << ", solidVoxels=" << gd.solidVoxelCount << std::endl;
-        for (uint32_t i = 0; i <= maxDepth; i++)
-            std::cout << "  Level " << i << ": " << nodeCounts[i] << " nodes" << std::endl;
+        gd = fileData.gridData;
+        uint32_t maxDepth = fileData.maxDepth;
+        uint32_t totalNodes = (uint32_t)fileData.octreeNodes.size();
+        const auto& voxelData = fileData.voxelData;
 
         // Create GPU buffer for octree nodes
-        auto pOctreeBuffer = mpDevice->createStructuredBuffer(
-            sizeof(OctreeNode), totalNodes, ResourceBindFlags::ShaderResource
-        );
-        pOctreeBuffer->setBlob(octreeNodes.data(), 0, totalNodes * sizeof(OctreeNode));
+        auto pOctreeBuffer = mpDevice->createStructuredBuffer(sizeof(OctreeNode), totalNodes, ResourceBindFlags::ShaderResource);
+        pOctreeBuffer->setBlob(fileData.octreeNodes.data(), 0, totalNodes * sizeof(OctreeNode));
 
         // Create temp VoxelData buffer and upload
-        auto pVoxelDataBuffer = mpDevice->createStructuredBuffer(
-            sizeof(VoxelData), gd.solidVoxelCount, ResourceBindFlags::ShaderResource
-        );
+        auto pVoxelDataBuffer = mpDevice->createStructuredBuffer(sizeof(VoxelData), gd.solidVoxelCount, ResourceBindFlags::ShaderResource);
         pVoxelDataBuffer->setBlob(voxelData.data(), 0, gd.solidVoxelCount * sizeof(VoxelData));
 
         // Create gBuffer/pBuffer with 2x size to test GPU stride mismatch
         size_t gbCount = gd.solidVoxelCount;
         auto pGBuffer = mpDevice->createStructuredBuffer(
-            sizeof(TEBSDF), gbCount,
-            ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess,
-            Falcor::MemoryType::DeviceLocal
+            sizeof(TEBSDF), gbCount, ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess, Falcor::MemoryType::DeviceLocal
         );
         auto pPBuffer = mpDevice->createStructuredBuffer(
-            sizeof(Ellipsoid), gd.solidVoxelCount,
+            sizeof(Ellipsoid),
+            gd.solidVoxelCount,
             ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess,
             Falcor::MemoryType::DeviceLocal
         );
@@ -186,7 +142,7 @@ void RayMarchingPass::execute(RenderContext* pRenderContext, const RenderData& r
         VoxelizationBase::PBuffer = pPBuffer;
         VoxelizationBase::OctreeBuffer = pOctreeBuffer;
         VoxelizationBase::OctreeMaxDepth = maxDepth;
-        VoxelizationBase::OctreeNodeCounts = std::move(nodeCounts);
+        VoxelizationBase::OctreeNodeCounts = std::move(fileData.nodeCounts);
 
         mComplete = true;
     }
@@ -222,6 +178,7 @@ void RayMarchingPass::execute(RenderContext* pRenderContext, const RenderData& r
         mpFullScreenPass->addDefine("CHECK_COVERAGE", mCheckCoverage ? "1" : "0");
         mpFullScreenPass->addDefine("DEBUG", mDebug ? "1" : "0");
         mpFullScreenPass->addDefine("MAX_BOUNCE", std::to_string(mMaxBounce));
+        mpFullScreenPass->addDefine("DYNAMIC_LOD", mDynamicLOD ? "1" : "0");
 
         ref<EnvMap> pEnvMap = mpScene->getEnvMap();
         mpFullScreenPass->addDefine("USE_ENV_MAP", pEnvMap ? "1" : "0");
@@ -274,7 +231,8 @@ void RayMarchingPass::execute(RenderContext* pRenderContext, const RenderData& r
         cb["renderBackGround"] = mRenderBackGround;
         cb["clearColor"] = float4(mClearColor, 0);
         cb["tanHalfFovY"] = std::tan(Falcor::focalLengthToFovY(pCamera->getFocalLength(), pCamera->getFrameHeight()) * 0.5f);
-        cb["forcedLOD"] = mForcedLOD;
+        uint32_t treeDepth = VoxelizationBase::OctreeMaxDepth;
+        cb["renderMaxDepth"] = mRenderMaxDepth == 0 ? treeDepth : std::min(mRenderMaxDepth, treeDepth);
         mFrameIndex++;
 
         mpFbo->attachColorTarget(pOutputColor, 0);
@@ -335,21 +293,10 @@ void RayMarchingPass::compile(RenderContext* pRenderContext, const CompileData& 
 
 void RayMarchingPass::renderUI(Gui::Widgets& widget)
 {
-    // ---- File selection (from ReadVoxelPass) ----
+    // ---- File selection ----
     if (VoxelizationBase::FileUpdated)
     {
-        filePaths.clear();
-        std::error_code ec;
-        if (std::filesystem::exists(VoxelizationBase::ResourceFolder, ec))
-        {
-            for (std::filesystem::directory_iterator it(VoxelizationBase::ResourceFolder, ec), end;
-                 !ec && it != end;
-                 it.increment(ec))
-            {
-                if (it->is_regular_file(ec) && !ec)
-                    filePaths.push_back(it->path());
-            }
-        }
+        filePaths = VoxelFileIO::listFiles();
         VoxelizationBase::FileUpdated = false;
     }
     Gui::DropdownList list;
@@ -361,15 +308,8 @@ void RayMarchingPass::renderUI(Gui::Widgets& widget)
 
     if (mpScene && !filePaths.empty() && widget.button("Read"))
     {
-        std::ifstream f;
-        f.open(filePaths[selectedFile], std::ios::binary | std::ios::ate);
-        if (f.is_open())
+        if (VoxelFileIO::readHeader(filePaths[selectedFile], gridData))
         {
-            size_t fileSize = std::filesystem::file_size(filePaths[selectedFile]);
-            size_t offset = 0;
-            tryRead(f, offset, sizeof(GridData), &gridData, fileSize);
-            f.close();
-
             requestRecompile();
             mComplete = false;
             mOptionsChanged = true;
@@ -380,30 +320,36 @@ void RayMarchingPass::renderUI(Gui::Widgets& widget)
     widget.text("Voxel Count: " + ToString((int3)gridData.voxelCount));
     widget.text("Grid Min: " + ToString(gridData.gridMin));
     widget.text("Solid Voxel Count: " + std::to_string(gridData.solidVoxelCount));
-    widget.text("Solid Rate: " + std::to_string(gridData.solidVoxelCount / (float)gridData.totalVoxelCount()));
+    widget.text("Solid Rate: " + formatSolidRate(gridData, VoxelizationBase::OctreeNodeCounts));
     widget.text("Max Polygon Count: " + std::to_string(gridData.maxPolygonCount));
     widget.text("Total Polygon Count: " + std::to_string(gridData.totalPolygonCount));
 
     if (VoxelizationBase::OctreeMaxDepth > 0)
     {
-        widget.text("Octree Max Depth: " + std::to_string(VoxelizationBase::OctreeMaxDepth));
+        uint32_t treeDepth = VoxelizationBase::OctreeMaxDepth;
+        widget.text("Octree Max Depth: " + std::to_string(treeDepth));
         uint32_t totalNodes = 0;
         for (auto c : VoxelizationBase::OctreeNodeCounts)
             totalNodes += c;
         widget.text("Octree Total Nodes: " + std::to_string(totalNodes));
+
+        // 渲染时"以为"的树深度，用于测不同最大分辨率对性能的影响
+        int renderDepth = mRenderMaxDepth == 0 ? (int)treeDepth : (int)std::min(mRenderMaxDepth, treeDepth);
+        if (widget.slider("Render Max Depth", renderDepth, 1, (int)treeDepth))
+        {
+            mRenderMaxDepth = (uint)(renderDepth == (int)treeDepth ? 0 : renderDepth);
+            mOptionsChanged = true;
+        }
+        widget.text("Render Resolution: " + std::to_string(1u << renderDepth) + "^3" + (mRenderMaxDepth == 0 ? " (full)" : ""));
+        size_t dataSize = VoxelFileIO::estimateDataSize((uint32_t)renderDepth, VoxelizationBase::OctreeNodeCounts);
+        widget.text("Data Size: " + std::to_string(dataSize / (1024.f * 1024.f)) + " MB");
     }
 
     // ---- Ray marching controls (original) ----
     if (widget.checkbox("Debug", mDebug))
         mOptionsChanged = true;
-    {
-        int maxLOD = (int)VoxelizationBase::OctreeMaxDepth;
-        if (widget.slider("Forced LOD", mForcedLOD, -1, maxLOD))
-            mOptionsChanged = true;
-        if (mForcedLOD >= 0)
-            widget.text("LOD " + std::to_string(mForcedLOD) + ": node size = " +
-                        std::to_string(1 << (maxLOD - mForcedLOD)) + " leaf voxels");
-    }
+    if (widget.checkbox("Dynamic LOD", mDynamicLOD))
+        mOptionsChanged = true;
     if (widget.checkbox("Use Emissive Light", mUseEmissiveLight))
         mOptionsChanged = true;
     if (widget.checkbox("Check Ellipsoid", mCheckEllipsoid))
@@ -479,17 +425,4 @@ bool RayMarchingPass::onMouseEvent(const MouseEvent& mouseEvent)
         return true;
     }
     return false;
-}
-
-bool RayMarchingPass::tryRead(std::ifstream& f, size_t& offset, size_t bytes, void* dst, size_t fileSize)
-{
-    if (offset + bytes > fileSize)
-        return false;
-    if (dst)
-    {
-        f.seekg(offset, std::ios::beg);
-        f.read(reinterpret_cast<char*>(dst), bytes);
-    }
-    offset += bytes;
-    return true;
 }

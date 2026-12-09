@@ -24,8 +24,6 @@ public:
     virtual bool onMouseEvent(const MouseEvent& mouseEvent) override;
 
 private:
-    bool tryRead(std::ifstream& f, size_t& offset, size_t bytes, void* dst, size_t fileSize);
-
     ref<Scene> mpScene;
     ref<Device> mpDevice;
     ref<FullScreenPass> mpFullScreenPass;
@@ -56,7 +54,8 @@ private:
     bool mDebug;
     bool mRenderBackGround;
     bool mComplete;
-    int mForcedLOD = -1;  // -1=disabled, 0=finest leaf, 1..N=coarser levels
+    bool mDynamicLOD = false;  // 动态 LoD 开关（占位，功能待实现）
+    uint mRenderMaxDepth = 0;  // 渲染最大深度，0 表示跟随实际八叉树深度
     float3 mClearColor;
 
     bool mDisplayNDF;
